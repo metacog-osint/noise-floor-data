@@ -217,12 +217,13 @@ class ArchiveConsistencyTests(CaptureCase):
         self.assertIn("grid.csv", str(cm.exception))
         self.assertFalse(os.path.exists(hour_path(self.root)), "a short hour was written")
 
-    @unittest.expectedFailure
     def test_products_with_different_valid_times_fail(self):
         r = nf.feed()
         r["tec"] = nf.nowcast_xml("tec", valid="2026-11-29T11:00:00.000Z")
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(SystemExit) as cm:
             self.run_capture(r)
+        self.assertIn("mixed valid times", str(cm.exception))
+        self.assertNothingWritten()
 
     @unittest.expectedFailure
     def test_failure_while_summarising_leaves_no_hour_without_a_summary_row(self):

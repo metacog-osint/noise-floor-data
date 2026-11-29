@@ -50,7 +50,7 @@ def main():
         elif ll != cells: raise SystemExit(f"{name}: grid order differs")
         grids[name] = [(float(r[3]), float(r[4])) for r in recs]
     if len(times) != 1:
-        print("mixed valid times across products:", sorted(times)); 
+        raise SystemExit(f"mixed valid times across products: {sorted(times)}")
     vt = dt.datetime.strptime(min(times)[:19], "%Y-%m-%dT%H:%M:%S")
     os.makedirs(os.path.join(ROOT, "ism"), exist_ok=True)
     if not os.path.exists(gpath):
