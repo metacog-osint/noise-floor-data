@@ -58,7 +58,6 @@ def main():
     out = os.path.join(ROOT, "ism", f"{vt:%Y}", f"{vt:%m}", f"ism_{vt:%Y%m%dT%H}Z.csv.gz")
     if os.path.exists(out):
         print("already captured", vt); return
-    os.makedirs(os.path.dirname(out), exist_ok=True)
     lines = ["s4,s4_err,sigma_phi,sigma_phi_err,tec,tec_err"]
     for i in range(len(cells)):
         row = []
@@ -66,8 +65,8 @@ def main():
             v, e = grids[name][i]; row += [str(int(round(v * k))), str(int(round(e * ke)))]
         lines.append(",".join(row))
     # bytes, not text mode: LF on every OS, and mtime 0 so two machines capturing the same hour write identical files
-    with open(out, "wb") as f: f.write(gzip.compress(("\n".join(lines) + "\n").encode(), compresslevel=9, mtime=0))
-    # summary
+    data = gzip.compress(("\n".join(lines) + "\n").encode(), compresslevel=9, mtime=0)
+    # summary, built before anything is written so an error here leaves neither the hour file nor its row
     lon = [float(a) for a, _ in cells]; lat = [float(b) for _, b in cells]
     s4 = [v for v, _ in grids["s4"]]; sp = [v for v, _ in grids["sigma_phi"]]
     cols = ["valid_utc", "captured_utc", "global_max_s4", "global_max_sigma_phi",
@@ -80,9 +79,13 @@ def main():
         vals += [f"{max(s4[i] for i in idx):.3f}", f"{max(sp[i] for i in idx):.3f}"]
     spath = os.path.join(ROOT, "ism", "summary.csv")
     new = not os.path.exists(spath)
-    with open(spath, "a", newline="\n") as f:
-        if new: f.write(",".join(cols) + "\n")
-        f.write(",".join(str(v) for v in vals) + "\n")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "wb") as f: f.write(data)
+    try:  # a later run skips an hour whose file exists, so the file must not outlive a failed summary append
+        with open(spath, "a", newline="\n") as f:
+            f.write((",".join(cols) + "\n" if new else "") + ",".join(str(v) for v in vals) + "\n")
+    except BaseException:
+        os.remove(out); raise
     print("captured", vt, os.path.getsize(out), "bytes; global max S4", vals[2], "sigma-phi", vals[3])
 
 

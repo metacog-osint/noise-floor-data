@@ -225,10 +225,9 @@ class ArchiveConsistencyTests(CaptureCase):
         self.assertIn("mixed valid times", str(cm.exception))
         self.assertNothingWritten()
 
-    @unittest.expectedFailure
     def test_failure_while_summarising_leaves_no_hour_without_a_summary_row(self):
-        # Any error after the hour file is written (here, a region box with no cells) leaves the hour file without
-        # its summary row, and later runs skip the hour as already captured.
+        # An hour file without its summary row would never get one: later runs skip the hour as already captured.
+        # Here a region box with no cells makes the summary fail.
         mod = nf.load_capture(self.root, nf.feed())
         mod.REGIONS = {"empty": (100, 101, 500, 501)}
         with contextlib.redirect_stdout(io.StringIO()):
@@ -237,6 +236,21 @@ class ArchiveConsistencyTests(CaptureCase):
         has_file = os.path.exists(hour_path(self.root))
         has_row = any(r and r[0] == "2026-11-29T10:00Z" for r in summary_rows(self.root))
         self.assertEqual(has_file, has_row, "hour file and summary row disagree")
+
+    def test_failure_appending_the_summary_removes_the_hour_file(self):
+        mod = nf.load_capture(self.root, nf.feed())
+        real_open = open
+
+        def failing_open(path, mode="r", *a, **kw):
+            if os.path.basename(path) == "summary.csv" and "a" in mode:
+                raise OSError("disk full")
+            return real_open(path, mode, *a, **kw)
+
+        with mock.patch("builtins.open", failing_open), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(OSError):
+                mod.main()
+        self.assertFalse(os.path.exists(hour_path(self.root)), "hour file left without its summary row")
+        self.assertEqual(summary_rows(self.root), [])
 
 
 if __name__ == "__main__":
