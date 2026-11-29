@@ -6,6 +6,7 @@ Run: python -m unittest discover -s tests -v
 """
 import contextlib
 import csv
+import datetime as dt
 import gzip
 import io
 import os
@@ -251,6 +252,21 @@ class ArchiveConsistencyTests(CaptureCase):
                 mod.main()
         self.assertFalse(os.path.exists(hour_path(self.root)), "hour file left without its summary row")
         self.assertEqual(summary_rows(self.root), [])
+
+    def test_clock_earlier_than_the_valid_time_fails(self):
+        # A capture machine whose clock runs behind would record captured_utc before valid_utc; a valid time two days
+        # ahead of this machine's clock stands in for that.
+        ahead = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=2)
+        with self.assertRaises(SystemExit) as cm:
+            self.run_capture(nf.feed(valid=f"{ahead:%Y-%m-%dT%H}:00:00.000Z"))
+        self.assertIn("earlier than valid time", str(cm.exception))
+        self.assertNothingWritten()
+
+    def test_captured_utc_is_not_before_valid_utc(self):
+        self.run_capture(nf.feed())
+        head, row = summary_rows(self.root)
+        r = dict(zip(head, row))
+        self.assertGreaterEqual(r["captured_utc"], r["valid_utc"])
 
 
 if __name__ == "__main__":

@@ -52,6 +52,11 @@ def main():
     if len(times) != 1:
         raise SystemExit(f"mixed valid times across products: {sorted(times)}")
     vt = dt.datetime.strptime(min(times)[:19], "%Y-%m-%dT%H:%M:%S")
+    # ESA posts a nowcast after its valid time, so a clock that reads earlier than vt is wrong; stop rather than
+    # record a captured_utc before valid_utc
+    now = dt.datetime.now(dt.timezone.utc)
+    if now.replace(tzinfo=None) < vt:
+        raise SystemExit(f"system clock {now:%Y-%m-%dT%H:%MZ} is earlier than valid time {vt:%Y-%m-%dT%H:%MZ}")
     os.makedirs(os.path.join(ROOT, "ism"), exist_ok=True)
     if not os.path.exists(gpath):
         with open(gpath, "w") as f: f.write("lon,lat\n" + "".join(f"{a},{b}\n" for a, b in cells))
@@ -71,7 +76,7 @@ def main():
     s4 = [v for v, _ in grids["s4"]]; sp = [v for v, _ in grids["sigma_phi"]]
     cols = ["valid_utc", "captured_utc", "global_max_s4", "global_max_sigma_phi",
             "n_s4_mod", "n_s4_sev", "n_sp_mod", "n_sp_sev"] + [f"{r}_max_{p}" for r in REGIONS for p in ("s4", "sigma_phi")]
-    vals = [f"{vt:%Y-%m-%dT%H:%MZ}", dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
+    vals = [f"{vt:%Y-%m-%dT%H:%MZ}", now.strftime("%Y-%m-%dT%H:%MZ"),
             f"{max(s4):.3f}", f"{max(sp):.3f}", sum(v >= 0.5 for v in s4), sum(v >= 0.8 for v in s4),
             sum(v >= 0.4 for v in sp), sum(v >= 0.7 for v in sp)]
     for r, (a, b, c, d) in REGIONS.items():
