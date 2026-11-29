@@ -1,0 +1,9 @@
+{
+  "note": "Committed hours that break a rule in tests/test_committed_data.py. Each listed hour is exempt from that one rule so new breakage still fails; test_no_known_anomalies_remain reports when an entry can be removed.",
+  "short_hour_files": {
+    "2026-11-14T14:00Z": "hour file has 10,000 data rows; ism/grid.csv has 10,295 cells"
+  },
+  "captured_before_valid": {
+    "2026-11-23T14:00Z": "captured_utc 2026-11-22T01:56Z is earlier than valid_utc"
+  }
+}
