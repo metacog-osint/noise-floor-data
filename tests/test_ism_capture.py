@@ -1,0 +1,242 @@
+"""Offline tests for capture/ism_capture.py: what one capture writes, that re-running an hour adds nothing, that
+earlier summary rows survive an append, and that bad upstream responses stop the capture before anything is written.
+
+The feed is replaced by generated XML (tests/nowcast_fixture.py), so no test touches the network.
+Run: python -m unittest discover -s tests -v
+"""
+import contextlib
+import csv
+import gzip
+import io
+import os
+import shutil
+import tempfile
+import unittest
+from unittest import mock
+
+import nowcast_fixture as nf
+
+HEADER = "s4,s4_err,sigma_phi,sigma_phi_err,tec,tec_err"
+N_CELLS = 145 * 71
+
+
+def hour_path(root, stamp="20261129T10"):
+    return os.path.join(root, "ism", stamp[:4], stamp[4:6], f"ism_{stamp}Z.csv.gz")
+
+
+def read_hour(path):
+    with open(path, "rb") as f:
+        return gzip.decompress(f.read()).decode("utf-8")
+
+
+def summary_rows(root):
+    path = os.path.join(root, "ism", "summary.csv")
+    if not os.path.exists(path):
+        return []
+    with open(path, newline="") as f:
+        return list(csv.reader(f))
+
+
+class CaptureCase(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="ism-test-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def run_capture(self, responses, root=None):
+        mod = nf.load_capture(root or self.root, responses)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            mod.main()
+        return mod, out.getvalue()
+
+    def assertNothingWritten(self, root=None):
+        root = root or self.root
+        written = []
+        for d, _, files in os.walk(os.path.join(root, "ism")):
+            written += [os.path.relpath(os.path.join(d, f), root) for f in files if f != "grid.csv"]
+        self.assertEqual(written, [], "a failed capture left files behind")
+
+
+class GoodCaptureTests(CaptureCase):
+    def test_hour_file_has_one_row_per_grid_cell_in_feed_order(self):
+        self.run_capture(nf.feed())
+        text = read_hour(hour_path(self.root))
+        self.assertTrue(text.endswith("\n"))
+        lines = text.split("\n")[:-1]
+        self.assertEqual(lines[0], HEADER)
+        self.assertEqual(len(lines) - 1, N_CELLS, "rows in the hour file != cells in the feed")
+        for i, line in enumerate(lines[1:]):
+            s4, s4e = nf.default_value("s4", i)
+            sp, spe = nf.default_value("sigma_phi", i)
+            tec, tece = nf.default_value("tec", i)
+            expect = [round(s4 * 1000), round(s4e * 100), round(sp * 1000), round(spe * 100), round(tec), round(tece)]
+            self.assertEqual([int(x) for x in line.split(",")], expect, f"row {i}")
+
+    def test_grid_file_is_written_once_in_feed_order(self):
+        self.run_capture(nf.feed())
+        with open(os.path.join(self.root, "ism", "grid.csv")) as f:
+            grid = f.read().split("\n")
+        self.assertEqual(grid[0], "lon,lat")
+        self.assertEqual(grid[1:-1], [f"{a},{b}" for a, b in nf.grid_cells()])
+        with open(os.path.join(nf.REPO, "ism", "grid.csv")) as f:
+            self.assertEqual("\n".join(grid), f.read(), "the generated grid differs from the committed ism/grid.csv")
+
+    def test_summary_row_counts_and_maxima(self):
+        cells = nf.grid_cells()
+        hot = cells.index(("45.0", "30.0"))   # inside the centcom box
+        warm = cells.index(("-60.0", "-10.0"))  # inside the southcom box
+
+        def value(name, i):
+            if name == "s4" and i == hot:
+                return (0.9, 0.05)
+            if name == "s4" and i == warm:
+                return (0.6, 0.05)
+            if name == "sigma_phi" and i == warm:
+                return (0.75, 0.05)
+            return nf.default_value(name, i)
+
+        self.run_capture(nf.feed(value=value))
+        rows = summary_rows(self.root)
+        self.assertEqual(len(rows), 2, "header plus exactly one row")
+        head, row = rows
+        self.assertEqual(len(head), len(row))
+        r = dict(zip(head, row))
+        self.assertEqual(r["valid_utc"], "2026-11-29T10:00Z")
+        self.assertRegex(r["captured_utc"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$")
+        self.assertEqual(r["global_max_s4"], "0.900")
+        self.assertEqual(r["global_max_sigma_phi"], "0.750")
+        self.assertEqual((r["n_s4_mod"], r["n_s4_sev"], r["n_sp_mod"], r["n_sp_sev"]), ("2", "1", "1", "1"))
+        self.assertEqual(r["centcom_max_s4"], "0.900")
+        self.assertEqual(r["southcom_max_s4"], "0.600")
+        self.assertEqual(r["southcom_max_sigma_phi"], "0.750")
+
+    def test_same_hour_twice_adds_no_second_row(self):
+        self.run_capture(nf.feed())
+        with open(hour_path(self.root), "rb") as f:
+            first = f.read()
+        _, out = self.run_capture(nf.feed())
+        self.assertIn("already captured", out)
+        self.assertEqual(len(summary_rows(self.root)), 2, "a second capture of the same hour appended a duplicate row")
+        with open(hour_path(self.root), "rb") as f:
+            self.assertEqual(f.read(), first, "a second capture of the same hour rewrote the hour file")
+
+    def test_new_hour_appends_and_keeps_earlier_rows(self):
+        os.makedirs(os.path.join(self.root, "ism"))
+        spath = os.path.join(self.root, "ism", "summary.csv")
+        with open(os.path.join(nf.REPO, "ism", "summary.csv"), newline="") as f:
+            earlier = "".join(f.readlines()[:6])
+        with open(spath, "w", newline="") as f:
+            f.write(earlier)
+        self.run_capture(nf.feed(valid="2026-11-29T11:00:00.000Z"))
+        with open(spath, newline="") as f:
+            after = f.read()
+        self.assertTrue(after.startswith(earlier), "earlier summary rows were changed or dropped")
+        added = after[len(earlier):].split("\n")
+        self.assertEqual(len(added), 2, "expected exactly one appended row")
+        self.assertTrue(added[0].startswith("2026-11-29T11:00Z,"))
+        self.assertEqual(after.count("valid_utc,"), 1, "the header was written twice")
+        self.assertNotIn("\r", after)
+
+    def test_two_hours_give_two_rows_and_two_files(self):
+        self.run_capture(nf.feed(valid="2026-11-29T10:00:00.000Z"))
+        self.run_capture(nf.feed(valid="2026-11-29T11:00:00.000Z"))
+        rows = summary_rows(self.root)
+        self.assertEqual([r[0] for r in rows[1:]], ["2026-11-29T10:00Z", "2026-11-29T11:00Z"])
+        self.assertTrue(os.path.exists(hour_path(self.root, "20261129T10")))
+        self.assertTrue(os.path.exists(hour_path(self.root, "20261129T11")))
+
+    def test_hour_file_is_byte_identical_across_captures(self):
+        other = tempfile.mkdtemp(prefix="ism-test-")
+        self.addCleanup(shutil.rmtree, other, True)
+        self.run_capture(nf.feed())
+        self.run_capture(nf.feed(), root=other)
+        with open(hour_path(self.root), "rb") as a, open(hour_path(other), "rb") as b:
+            self.assertEqual(a.read(), b.read(), "two captures of the same hour wrote different bytes")
+
+
+class BadUpstreamTests(CaptureCase):
+    def assertCaptureFails(self, responses, exc=SystemExit):
+        with self.assertRaises(exc):
+            self.run_capture(responses)
+        self.assertNothingWritten()
+
+    def test_empty_response_fails(self):
+        r = nf.feed()
+        r["s4"] = ""
+        self.assertCaptureFails(r)
+
+    def test_error_page_instead_of_xml_fails(self):
+        r = nf.feed()
+        r["tec"] = "<html><body><h1>503 Service Unavailable</h1></body></html>"
+        self.assertCaptureFails(r)
+
+    def test_truncated_feed_fails(self):
+        r = nf.feed()
+        r["sigma_phi"] = nf.nowcast_xml("sigma_phi", cells=nf.grid_cells()[:9999])
+        self.assertCaptureFails(r)
+
+    def test_products_on_different_grid_orders_fail(self):
+        r = nf.feed()
+        r["tec"] = nf.nowcast_xml("tec", cells=list(reversed(nf.grid_cells())))
+        self.assertCaptureFails(r)
+
+    def test_non_numeric_value_fails(self):
+        def value(name, i):
+            return ("n/a", "0.1") if name == "s4" and i == 17 else nf.default_value(name, i)
+        self.assertCaptureFails(nf.feed(value=value), ValueError)
+
+    def test_nan_value_fails_before_the_hour_file_is_written(self):
+        def value(name, i):
+            return ("NaN", "0.1") if name == "tec" and i == 3 else nf.default_value(name, i)
+        self.assertCaptureFails(nf.feed(value=value), ValueError)
+
+    def test_unparseable_valid_time_fails(self):
+        self.assertCaptureFails(nf.feed(valid="not-a-time"), ValueError)
+
+    def test_fetch_retries_three_times_then_stops(self):
+        mod = nf.load_capture(self.root, {})
+        with mock.patch.object(mod.urllib.request, "urlopen", side_effect=OSError("network unreachable")) as urlopen:
+            with self.assertRaises(SystemExit) as cm:
+                mod.real_fetch("s4")
+        self.assertEqual(urlopen.call_count, 3)
+        self.assertIn("fetch s4 failed", str(cm.exception))
+
+
+class KnownGapTests(CaptureCase):
+    """Inputs the capture accepts today that leave the archive inconsistent. Each is marked expectedFailure; the
+    suite reports an unexpected success (and fails) once the capture handles the case."""
+
+    @unittest.expectedFailure
+    def test_feed_with_fewer_cells_than_grid_csv_fails(self):
+        # ism/grid.csv defines 10,295 rows per hour file; a feed of 10,000 cells passes the 10,000-cell floor and
+        # would be written with rows that no longer line up with grid.csv.
+        self.run_capture(nf.feed(valid="2026-11-29T09:00:00.000Z"))
+        r = nf.feed()
+        for n in nf.PRODUCTS:
+            r[n] = nf.nowcast_xml(n, cells=nf.grid_cells()[:10000])
+        with self.assertRaises(SystemExit):
+            self.run_capture(r)
+
+    @unittest.expectedFailure
+    def test_products_with_different_valid_times_fail(self):
+        r = nf.feed()
+        r["tec"] = nf.nowcast_xml("tec", valid="2026-11-29T11:00:00.000Z")
+        with self.assertRaises(SystemExit):
+            self.run_capture(r)
+
+    @unittest.expectedFailure
+    def test_failure_while_summarising_leaves_no_hour_without_a_summary_row(self):
+        # Any error after the hour file is written (here, a region box with no cells) leaves the hour file without
+        # its summary row, and later runs skip the hour as already captured.
+        mod = nf.load_capture(self.root, nf.feed())
+        mod.REGIONS = {"empty": (100, 101, 500, 501)}
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(ValueError):
+                mod.main()
+        has_file = os.path.exists(hour_path(self.root))
+        has_row = any(r and r[0] == "2026-11-29T10:00Z" for r in summary_rows(self.root))
+        self.assertEqual(has_file, has_row, "hour file and summary row disagree")
+
+
+if __name__ == "__main__":
+    unittest.main()
