@@ -6,6 +6,7 @@ Run: python -m unittest discover -s tests -v
 """
 import contextlib
 import csv
+import datetime as dt
 import gzip
 import io
 import os
@@ -202,32 +203,32 @@ class BadUpstreamTests(CaptureCase):
         self.assertIn("fetch s4 failed", str(cm.exception))
 
 
-class KnownGapTests(CaptureCase):
-    """Inputs the capture accepts today that leave the archive inconsistent. Each is marked expectedFailure; the
-    suite reports an unexpected success (and fails) once the capture handles the case."""
+class ArchiveConsistencyTests(CaptureCase):
+    """Inputs that would leave the archive inconsistent if captured; each must stop the capture."""
 
-    @unittest.expectedFailure
     def test_feed_with_fewer_cells_than_grid_csv_fails(self):
-        # ism/grid.csv defines 10,295 rows per hour file; a feed of 10,000 cells passes the 10,000-cell floor and
-        # would be written with rows that no longer line up with grid.csv.
+        # ism/grid.csv defines 10,295 rows per hour file; a feed of 10,000 cells passes the 10,000-cell floor but its
+        # rows would no longer line up with grid.csv, so it is checked against grid.csv's cell count.
         self.run_capture(nf.feed(valid="2026-11-29T09:00:00.000Z"))
         r = nf.feed()
         for n in nf.PRODUCTS:
             r[n] = nf.nowcast_xml(n, cells=nf.grid_cells()[:10000])
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(SystemExit) as cm:
             self.run_capture(r)
+        self.assertIn("grid.csv", str(cm.exception))
+        self.assertFalse(os.path.exists(hour_path(self.root)), "a short hour was written")
 
-    @unittest.expectedFailure
     def test_products_with_different_valid_times_fail(self):
         r = nf.feed()
         r["tec"] = nf.nowcast_xml("tec", valid="2026-11-29T11:00:00.000Z")
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(SystemExit) as cm:
             self.run_capture(r)
+        self.assertIn("mixed valid times", str(cm.exception))
+        self.assertNothingWritten()
 
-    @unittest.expectedFailure
     def test_failure_while_summarising_leaves_no_hour_without_a_summary_row(self):
-        # Any error after the hour file is written (here, a region box with no cells) leaves the hour file without
-        # its summary row, and later runs skip the hour as already captured.
+        # An hour file without its summary row would never get one: later runs skip the hour as already captured.
+        # Here a region box with no cells makes the summary fail.
         mod = nf.load_capture(self.root, nf.feed())
         mod.REGIONS = {"empty": (100, 101, 500, 501)}
         with contextlib.redirect_stdout(io.StringIO()):
@@ -236,6 +237,36 @@ class KnownGapTests(CaptureCase):
         has_file = os.path.exists(hour_path(self.root))
         has_row = any(r and r[0] == "2026-11-29T10:00Z" for r in summary_rows(self.root))
         self.assertEqual(has_file, has_row, "hour file and summary row disagree")
+
+    def test_failure_appending_the_summary_removes_the_hour_file(self):
+        mod = nf.load_capture(self.root, nf.feed())
+        real_open = open
+
+        def failing_open(path, mode="r", *a, **kw):
+            if os.path.basename(path) == "summary.csv" and "a" in mode:
+                raise OSError("disk full")
+            return real_open(path, mode, *a, **kw)
+
+        with mock.patch("builtins.open", failing_open), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(OSError):
+                mod.main()
+        self.assertFalse(os.path.exists(hour_path(self.root)), "hour file left without its summary row")
+        self.assertEqual(summary_rows(self.root), [])
+
+    def test_clock_earlier_than_the_valid_time_fails(self):
+        # A capture machine whose clock runs behind would record captured_utc before valid_utc; a valid time two days
+        # ahead of this machine's clock stands in for that.
+        ahead = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=2)
+        with self.assertRaises(SystemExit) as cm:
+            self.run_capture(nf.feed(valid=f"{ahead:%Y-%m-%dT%H}:00:00.000Z"))
+        self.assertIn("earlier than valid time", str(cm.exception))
+        self.assertNothingWritten()
+
+    def test_captured_utc_is_not_before_valid_utc(self):
+        self.run_capture(nf.feed())
+        head, row = summary_rows(self.root)
+        r = dict(zip(head, row))
+        self.assertGreaterEqual(r["captured_utc"], r["valid_utc"])
 
 
 if __name__ == "__main__":

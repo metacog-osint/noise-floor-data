@@ -34,26 +34,35 @@ def fetch(name):
 
 def main():
     grids, times, cells = {}, set(), None
+    gpath = os.path.join(ROOT, "ism", "grid.csv")
+    expected = None  # once grid.csv exists, every hour file must have exactly one row per grid.csv cell
+    if os.path.exists(gpath):
+        with open(gpath) as f: expected = sum(1 for line in f) - 1
     for name, _, _ in PRODUCTS:
         recs = REC.findall(fetch(name))
         if len(recs) < 10000:
             raise SystemExit(f"{name}: only {len(recs)} cells")
+        if expected is not None and len(recs) != expected:
+            raise SystemExit(f"{name}: {len(recs)} cells, ism/grid.csv has {expected}")
         times |= {r[0] for r in recs}
         ll = [(r[1], r[2]) for r in recs]
         if cells is None: cells = ll
         elif ll != cells: raise SystemExit(f"{name}: grid order differs")
         grids[name] = [(float(r[3]), float(r[4])) for r in recs]
     if len(times) != 1:
-        print("mixed valid times across products:", sorted(times)); 
+        raise SystemExit(f"mixed valid times across products: {sorted(times)}")
     vt = dt.datetime.strptime(min(times)[:19], "%Y-%m-%dT%H:%M:%S")
+    # ESA posts a nowcast after its valid time, so a clock that reads earlier than vt is wrong; stop rather than
+    # record a captured_utc before valid_utc
+    now = dt.datetime.now(dt.timezone.utc)
+    if now.replace(tzinfo=None) < vt:
+        raise SystemExit(f"system clock {now:%Y-%m-%dT%H:%MZ} is earlier than valid time {vt:%Y-%m-%dT%H:%MZ}")
     os.makedirs(os.path.join(ROOT, "ism"), exist_ok=True)
-    gpath = os.path.join(ROOT, "ism", "grid.csv")
     if not os.path.exists(gpath):
         with open(gpath, "w") as f: f.write("lon,lat\n" + "".join(f"{a},{b}\n" for a, b in cells))
     out = os.path.join(ROOT, "ism", f"{vt:%Y}", f"{vt:%m}", f"ism_{vt:%Y%m%dT%H}Z.csv.gz")
     if os.path.exists(out):
         print("already captured", vt); return
-    os.makedirs(os.path.dirname(out), exist_ok=True)
     lines = ["s4,s4_err,sigma_phi,sigma_phi_err,tec,tec_err"]
     for i in range(len(cells)):
         row = []
@@ -61,13 +70,13 @@ def main():
             v, e = grids[name][i]; row += [str(int(round(v * k))), str(int(round(e * ke)))]
         lines.append(",".join(row))
     # bytes, not text mode: LF on every OS, and mtime 0 so two machines capturing the same hour write identical files
-    with open(out, "wb") as f: f.write(gzip.compress(("\n".join(lines) + "\n").encode(), compresslevel=9, mtime=0))
-    # summary
+    data = gzip.compress(("\n".join(lines) + "\n").encode(), compresslevel=9, mtime=0)
+    # summary, built before anything is written so an error here leaves neither the hour file nor its row
     lon = [float(a) for a, _ in cells]; lat = [float(b) for _, b in cells]
     s4 = [v for v, _ in grids["s4"]]; sp = [v for v, _ in grids["sigma_phi"]]
     cols = ["valid_utc", "captured_utc", "global_max_s4", "global_max_sigma_phi",
             "n_s4_mod", "n_s4_sev", "n_sp_mod", "n_sp_sev"] + [f"{r}_max_{p}" for r in REGIONS for p in ("s4", "sigma_phi")]
-    vals = [f"{vt:%Y-%m-%dT%H:%MZ}", dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
+    vals = [f"{vt:%Y-%m-%dT%H:%MZ}", now.strftime("%Y-%m-%dT%H:%MZ"),
             f"{max(s4):.3f}", f"{max(sp):.3f}", sum(v >= 0.5 for v in s4), sum(v >= 0.8 for v in s4),
             sum(v >= 0.4 for v in sp), sum(v >= 0.7 for v in sp)]
     for r, (a, b, c, d) in REGIONS.items():
@@ -75,9 +84,13 @@ def main():
         vals += [f"{max(s4[i] for i in idx):.3f}", f"{max(sp[i] for i in idx):.3f}"]
     spath = os.path.join(ROOT, "ism", "summary.csv")
     new = not os.path.exists(spath)
-    with open(spath, "a", newline="\n") as f:
-        if new: f.write(",".join(cols) + "\n")
-        f.write(",".join(str(v) for v in vals) + "\n")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "wb") as f: f.write(data)
+    try:  # a later run skips an hour whose file exists, so the file must not outlive a failed summary append
+        with open(spath, "a", newline="\n") as f:
+            f.write((",".join(cols) + "\n" if new else "") + ",".join(str(v) for v in vals) + "\n")
+    except BaseException:
+        os.remove(out); raise
     print("captured", vt, os.path.getsize(out), "bytes; global max S4", vals[2], "sigma-phi", vals[3])
 
 
