@@ -28,8 +28,9 @@ SUMMARY_HEADER = (["valid_utc", "captured_utc", "global_max_s4", "global_max_sig
                    "n_s4_mod", "n_s4_sev", "n_sp_mod", "n_sp_sev"]
                   + [f"{r}_max_{p}" for r in REGIONS for p in ("s4", "sigma_phi")])
 HOUR_NAME = re.compile(r"^ism/(\d{4})/(\d{2})/ism_(\d{4})(\d{2})(\d{2})T(\d{2})Z\.csv\.gz$")
-# Sanity bounds on stored integers (S4 and sigma-phi x 1000, errors x 100, TEC and error in TECU).
-BOUNDS = [(-1000, 10000), (0, 10000), (-1000, 10000), (0, 10000), (-200, 1000), (0, 1000)]
+# Sanity bounds on stored integers and summary maxima, shared with the capture so it refuses what these tests reject.
+_CAPTURE = nf.load_capture(nf.REPO, {})
+BOUNDS, MAX_RANGE = _CAPTURE.BOUNDS, _CAPTURE.MAX_RANGE
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "known_data_anomalies.json")) as _f:
     KNOWN = json.load(_f)
@@ -140,7 +141,7 @@ class SummaryTests(unittest.TestCase):
             if captured < valid and r["valid_utc"] not in late:
                 problems.append(f"line {n}: captured_utc before valid_utc")
             maxes = {k: float(v) for k, v in r.items() if "_max_" in k}
-            if not all(math.isfinite(v) and -1.0 <= v <= 10.0 for v in maxes.values()):
+            if not all(math.isfinite(v) and MAX_RANGE[0] <= v <= MAX_RANGE[1] for v in maxes.values()):
                 problems.append(f"line {n}: a max value is not finite or out of range")
                 continue
             for p in ("s4", "sigma_phi"):

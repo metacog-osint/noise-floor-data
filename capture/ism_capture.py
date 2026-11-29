@@ -16,6 +16,11 @@ import gzip, os, re, sys, urllib.request, datetime as dt
 ROOT = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = "https://swe.ssa.esa.int/assets/ism/ism_nowcast/"
 PRODUCTS = [("s4", 1000, 100), ("sigma_phi", 1000, 100), ("tec", 1, 1)]  # (name, value scale, error scale)
+# Sanity bounds on the stored integers, in hour-file column order (S4 and sigma-phi x 1000, errors x 100, TEC and its
+# error in TECU), and on the summary's S4 and sigma-phi maxima. tests/test_committed_data.py checks the committed data
+# against these same bounds.
+BOUNDS = [(-1000, 10000), (0, 10000), (-1000, 10000), (0, 10000), (-200, 1000), (0, 1000)]
+MAX_RANGE = (-1.0, 10.0)
 REGIONS = {"centcom": (12, 42, 30, 65), "eucom": (35, 72, -25, 45), "africom": (-35, 35, -20, 50),
            "indopacom": (-10, 45, 95, 150), "northcom": (15, 50, -125, -65), "southcom": (-56, 15, -95, -30)}
 REC = re.compile(r"<ns2:date>([^<]+)</ns2:date><ns2:stringValue>([^<]+)</ns2:stringValue><ns2:stringValue>([^<]+)"
@@ -38,7 +43,7 @@ def main():
     expected = None  # once grid.csv exists, every hour file must have exactly one row per grid.csv cell
     if os.path.exists(gpath):
         with open(gpath) as f: expected = sum(1 for line in f) - 1
-    for name, _, _ in PRODUCTS:
+    for j, (name, k, ke) in enumerate(PRODUCTS):
         recs = REC.findall(fetch(name))
         if len(recs) < 10000:
             raise SystemExit(f"{name}: only {len(recs)} cells")
@@ -49,6 +54,10 @@ def main():
         if cells is None: cells = ll
         elif ll != cells: raise SystemExit(f"{name}: grid order differs")
         grids[name] = [(float(r[3]), float(r[4])) for r in recs]
+        (vlo, vhi), (elo, ehi) = BOUNDS[2 * j], BOUNDS[2 * j + 1]
+        for (lon, lat), (v, e) in zip(ll, grids[name]):
+            if not (vlo <= round(v * k) <= vhi and elo <= round(e * ke) <= ehi):
+                raise SystemExit(f"{name}: value {v} or error {e} at {lon},{lat} is out of range")
     if len(times) != 1:
         raise SystemExit(f"mixed valid times across products: {sorted(times)}")
     vt = dt.datetime.strptime(min(times)[:19], "%Y-%m-%dT%H:%M:%S")
@@ -82,6 +91,8 @@ def main():
     for r, (a, b, c, d) in REGIONS.items():
         idx = [i for i in range(len(cells)) if a <= lat[i] <= b and c <= lon[i] <= d]
         vals += [f"{max(s4[i] for i in idx):.3f}", f"{max(sp[i] for i in idx):.3f}"]
+    if not all(MAX_RANGE[0] <= float(x) <= MAX_RANGE[1] for x in vals[2:4] + vals[8:]):
+        raise SystemExit("a summary max value is out of range")
     spath = os.path.join(ROOT, "ism", "summary.csv")
     new = not os.path.exists(spath)
     os.makedirs(os.path.dirname(out), exist_ok=True)
