@@ -202,20 +202,20 @@ class BadUpstreamTests(CaptureCase):
         self.assertIn("fetch s4 failed", str(cm.exception))
 
 
-class KnownGapTests(CaptureCase):
-    """Inputs the capture accepts today that leave the archive inconsistent. Each is marked expectedFailure; the
-    suite reports an unexpected success (and fails) once the capture handles the case."""
+class ArchiveConsistencyTests(CaptureCase):
+    """Inputs that would leave the archive inconsistent if captured; each must stop the capture."""
 
-    @unittest.expectedFailure
     def test_feed_with_fewer_cells_than_grid_csv_fails(self):
-        # ism/grid.csv defines 10,295 rows per hour file; a feed of 10,000 cells passes the 10,000-cell floor and
-        # would be written with rows that no longer line up with grid.csv.
+        # ism/grid.csv defines 10,295 rows per hour file; a feed of 10,000 cells passes the 10,000-cell floor but its
+        # rows would no longer line up with grid.csv, so it is checked against grid.csv's cell count.
         self.run_capture(nf.feed(valid="2026-11-29T09:00:00.000Z"))
         r = nf.feed()
         for n in nf.PRODUCTS:
             r[n] = nf.nowcast_xml(n, cells=nf.grid_cells()[:10000])
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(SystemExit) as cm:
             self.run_capture(r)
+        self.assertIn("grid.csv", str(cm.exception))
+        self.assertFalse(os.path.exists(hour_path(self.root)), "a short hour was written")
 
     @unittest.expectedFailure
     def test_products_with_different_valid_times_fail(self):

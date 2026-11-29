@@ -34,10 +34,16 @@ def fetch(name):
 
 def main():
     grids, times, cells = {}, set(), None
+    gpath = os.path.join(ROOT, "ism", "grid.csv")
+    expected = None  # once grid.csv exists, every hour file must have exactly one row per grid.csv cell
+    if os.path.exists(gpath):
+        with open(gpath) as f: expected = sum(1 for line in f) - 1
     for name, _, _ in PRODUCTS:
         recs = REC.findall(fetch(name))
         if len(recs) < 10000:
             raise SystemExit(f"{name}: only {len(recs)} cells")
+        if expected is not None and len(recs) != expected:
+            raise SystemExit(f"{name}: {len(recs)} cells, ism/grid.csv has {expected}")
         times |= {r[0] for r in recs}
         ll = [(r[1], r[2]) for r in recs]
         if cells is None: cells = ll
@@ -47,7 +53,6 @@ def main():
         print("mixed valid times across products:", sorted(times)); 
     vt = dt.datetime.strptime(min(times)[:19], "%Y-%m-%dT%H:%M:%S")
     os.makedirs(os.path.join(ROOT, "ism"), exist_ok=True)
-    gpath = os.path.join(ROOT, "ism", "grid.csv")
     if not os.path.exists(gpath):
         with open(gpath, "w") as f: f.write("lon,lat\n" + "".join(f"{a},{b}\n" for a, b in cells))
     out = os.path.join(ROOT, "ism", f"{vt:%Y}", f"{vt:%m}", f"ism_{vt:%Y%m%dT%H}Z.csv.gz")
