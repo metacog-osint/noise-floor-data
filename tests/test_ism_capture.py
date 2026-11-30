@@ -191,6 +191,32 @@ class BadUpstreamTests(CaptureCase):
             return ("NaN", "0.1") if name == "tec" and i == 3 else nf.default_value(name, i)
         self.assertCaptureFails(nf.feed(value=value), ValueError)
 
+    def test_out_of_range_value_fails_before_anything_is_written(self):
+        # S4 of 12 is outside the bounds tests/test_committed_data.py holds the archive to, so it must never be stored.
+        def value(name, i):
+            return (12.0, 0.05) if name == "s4" and i == 42 else nf.default_value(name, i)
+        with self.assertRaises(SystemExit) as cm:
+            self.run_capture(nf.feed(value=value))
+        self.assertIn("out of range", str(cm.exception))
+        self.assertNothingWritten()
+        self.assertFalse(os.path.exists(os.path.join(self.root, "ism", "grid.csv")), "grid.csv written before the check")
+
+    def test_out_of_range_error_fails(self):
+        def value(name, i):
+            return (20.0, -3.0) if name == "tec" and i == 5 else nf.default_value(name, i)
+        self.assertCaptureFails(nf.feed(value=value))
+
+    def test_values_at_the_bounds_are_captured(self):
+        def value(name, i):
+            if name == "s4" and i == 0:
+                return (10.0, 0.0)
+            if name == "tec" and i == 0:
+                return (-200.0, 1000.0)
+            return nf.default_value(name, i)
+        self.run_capture(nf.feed(value=value))
+        first = read_hour(hour_path(self.root)).split("\n")[1].split(",")
+        self.assertEqual((first[0], first[1], first[4], first[5]), ("10000", "0", "-200", "1000"))
+
     def test_unparseable_valid_time_fails(self):
         self.assertCaptureFails(nf.feed(valid="not-a-time"), ValueError)
 
