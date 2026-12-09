@@ -1,5 +1,6 @@
 """Offline tests for capture/ism_capture.py: what one capture writes, that re-running an hour adds nothing, that
-earlier summary rows survive an append, and that bad upstream responses stop the capture before anything is written.
+earlier summary rows survive an append, that bad upstream responses stop the capture before anything is written, and
+that a source which has stopped updating fails the run.
 
 The feed is replaced by generated XML (tests/nowcast_fixture.py), so no test touches the network.
 Run: python -m unittest discover -s tests -v
@@ -19,6 +20,9 @@ import nowcast_fixture as nf
 
 HEADER = "s4,s4_err,sigma_phi,sigma_phi_err,tec,tec_err"
 N_CELLS = 145 * 71
+# The capture clock used by run_capture unless a test passes its own: two hours after the fixture feed's default
+# valid time (2026-11-29T10:00Z), about when ESA posts a nowcast.
+CLOCK = dt.datetime(2026, 11, 29, 12, 5, tzinfo=dt.timezone.utc)
 
 
 def hour_path(root, stamp="20261129T10"):
@@ -43,8 +47,9 @@ class CaptureCase(unittest.TestCase):
         self.root = tempfile.mkdtemp(prefix="ism-test-")
         self.addCleanup(shutil.rmtree, self.root, True)
 
-    def run_capture(self, responses, root=None):
+    def run_capture(self, responses, root=None, now=CLOCK):
         mod = nf.load_capture(root or self.root, responses)
+        mod.utcnow = lambda: now
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             mod.main()
@@ -280,11 +285,9 @@ class ArchiveConsistencyTests(CaptureCase):
         self.assertEqual(summary_rows(self.root), [])
 
     def test_clock_earlier_than_the_valid_time_fails(self):
-        # A capture machine whose clock runs behind would record captured_utc before valid_utc; a valid time two days
-        # ahead of this machine's clock stands in for that.
-        ahead = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=2)
+        # A capture machine whose clock runs behind would record captured_utc before valid_utc.
         with self.assertRaises(SystemExit) as cm:
-            self.run_capture(nf.feed(valid=f"{ahead:%Y-%m-%dT%H}:00:00.000Z"))
+            self.run_capture(nf.feed(), now=CLOCK - dt.timedelta(days=2))
         self.assertIn("earlier than valid time", str(cm.exception))
         self.assertNothingWritten()
 
@@ -293,6 +296,54 @@ class ArchiveConsistencyTests(CaptureCase):
         head, row = summary_rows(self.root)
         r = dict(zip(head, row))
         self.assertGreaterEqual(r["captured_utc"], r["valid_utc"])
+
+
+class StaleSourceTests(CaptureCase):
+    """ESA serves only its newest hour. When that hour is already stored there is nothing to do, which is normal
+    between postings; when it is also many hours old the source has stopped updating and the run must fail."""
+
+    VALID = dt.datetime(2026, 11, 29, 10, 0, tzinfo=dt.timezone.utc)
+
+    def after(self, hours):
+        return self.VALID + dt.timedelta(hours=hours)
+
+    def test_stored_hour_within_the_limit_is_a_quiet_no_op(self):
+        mod, _ = self.run_capture(nf.feed())
+        _, out = self.run_capture(nf.feed(), now=self.after(mod.STALE_HOURS))
+        self.assertIn("already captured", out)
+
+    def test_stored_hour_past_the_limit_fails_and_changes_nothing(self):
+        mod, _ = self.run_capture(nf.feed())
+        with open(hour_path(self.root), "rb") as f:
+            first = f.read()
+        rows = summary_rows(self.root)
+        with self.assertRaises(SystemExit) as cm:
+            self.run_capture(nf.feed(), now=self.after(mod.STALE_HOURS + 0.5))
+        self.assertIn("stale source", str(cm.exception))
+        self.assertIn("2026-11-29T10:00Z", str(cm.exception))
+        self.assertNotIn(cm.exception.code, (0, None), "a stale source must give a non-zero exit status")
+        self.assertEqual(summary_rows(self.root), rows)
+        with open(hour_path(self.root), "rb") as f:
+            self.assertEqual(f.read(), first)
+
+    def test_the_daily_gap_does_not_count_as_stale(self):
+        # No nowcast valid 18:00-23:00 UTC is posted, so the 17:00 hour stays on offer until the 00:00 nowcast
+        # arrives at about 02:25 the next day.
+        feed = nf.feed(valid="2026-11-29T17:00:00.000Z")
+        self.run_capture(feed, now=dt.datetime(2026, 11, 29, 19, 25, tzinfo=dt.timezone.utc))
+        _, out = self.run_capture(feed, now=dt.datetime(2026, 11, 30, 2, 26, tzinfo=dt.timezone.utc))
+        self.assertIn("already captured", out)
+
+    def test_old_hour_not_yet_stored_is_captured_then_the_next_run_fails(self):
+        # After a break in capturing, an old hour that is still on offer is new to the archive and is kept.
+        late = self.after(30)
+        _, out = self.run_capture(nf.feed(), now=late)
+        self.assertIn("captured", out)
+        self.assertTrue(os.path.exists(hour_path(self.root)))
+        self.assertEqual(len(summary_rows(self.root)), 2)
+        with self.assertRaises(SystemExit) as cm:
+            self.run_capture(nf.feed(), now=late + dt.timedelta(minutes=30))
+        self.assertIn("stale source", str(cm.exception))
 
 
 if __name__ == "__main__":

@@ -41,7 +41,22 @@ and commits each new valid hour.
 | `ism/summary.csv` | One row per valid hour: global and per-region max S4 and sigma-phi; counts of cells at ICAO GNSS moderate/severe (S4 0.5/0.8, sigma-phi 0.4/0.7 rad) |
 
 About 27 KB per hour (~240 MB a year). ESA posts each nowcast about 2 hours after its valid time. Hours are missed if
-no capture runs while an hour is current; gaps show in `summary.csv`.
+no capture runs while an hour is current; gaps show in `summary.csv`. A capture run fails when the newest hour ESA has
+on offer is already stored and more than 12 hours old, so a source that has stopped updating shows as failed runs.
+
+**Regions in `summary.csv`.** The `<region>_max_s4` and `<region>_max_sigma_phi` columns are maxima over six fixed
+latitude and longitude boxes. The column names are short labels, kept so the file's format stays the same; each box is
+a plain rectangle and is not the boundary of any organisation's area. Boxes overlap, and a cell on a box edge counts as
+inside. Degrees are negative south of the equator and west of Greenwich.
+
+| Column prefix | South | North | West | East |
+|---|---|---|---|---|
+| `centcom` | 12 | 42 | 30 | 65 |
+| `eucom` | 35 | 72 | -25 | 45 |
+| `africom` | -35 | 35 | -20 | 50 |
+| `indopacom` | -10 | 45 | 95 | 150 |
+| `northcom` | 15 | 50 | -125 | -65 |
+| `southcom` | -56 | 15 | -95 | -30 |
 
 **Two capture machines (from 26 Oct 2026).** GitHub ran the twice-hourly schedule only every 2-5 hours (25 of about
 120 hours kept, 21-26 Oct), so the capture also runs every 30 minutes (:26 and :56 UTC) from a second machine, using
