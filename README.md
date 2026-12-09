@@ -62,7 +62,8 @@ inside. Degrees are negative south of the equator and west of Greenwich.
 120 hours kept, 21-26 Oct), so the capture also runs every 30 minutes (:26 and :56 UTC) from a second machine, using
 Noisefloor's `collectors/ism_local.py`. Its commits are marked "(local)". GitHub stays on as the backup. Files are
 byte-identical whichever machine captures an hour, and `summary.csv` merges by union (`.gitattributes`), so a rare
-double capture can leave two rows for one hour: dedupe on `valid_utc`.
+double capture can leave two rows for one of the newest hours. The next capture of a new hour drops the later-captured
+row, so older hours have one row each; a reader of the newest hours should still dedupe on `valid_utc`.
 
 ## notices/: daily copies of official notice pages
 

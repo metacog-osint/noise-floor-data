@@ -143,6 +143,64 @@ class GoodCaptureTests(CaptureCase):
         self.assertEqual(after.count("valid_utc,"), 1, "the header was written twice")
         self.assertNotIn("\r", after)
 
+    def write_summary(self, rows):
+        mod = nf.load_capture(self.root, {})
+        cols = len(["valid_utc", "captured_utc", "global_max_s4", "global_max_sigma_phi",
+                    "n_s4_mod", "n_s4_sev", "n_sp_mod", "n_sp_sev"]) + 2 * len(mod.REGIONS)
+        os.makedirs(os.path.join(self.root, "ism"), exist_ok=True)
+        spath = os.path.join(self.root, "ism", "summary.csv")
+        text = ",".join(f"c{i}" for i in range(cols)) + "\n"
+        text += "".join(",".join([valid, captured] + [mark] * (cols - 2)) + "\n" for valid, captured, mark in rows)
+        with open(spath, "w", newline="") as f:
+            f.write(text)
+        return spath, text
+
+    def test_capturing_a_new_hour_drops_the_later_row_of_an_hour_listed_twice(self):
+        # Two machines captured 03:00 and 05:00; the union merge kept both rows of each. The first capture stays,
+        # wherever it sits in the file, and every other row keeps its place.
+        spath, _ = self.write_summary([
+            ("2026-11-27T02:00Z", "2026-11-27T04:10Z", "0.1"),
+            ("2026-11-27T03:00Z", "2026-11-27T05:15Z", "0.2"),
+            ("2026-11-27T03:00Z", "2026-11-27T04:57Z", "0.2"),
+            ("2026-11-27T04:00Z", "2026-11-27T06:15Z", "0.3"),
+            ("2026-11-27T05:00Z", "2026-11-27T06:58Z", "0.4"),
+            ("2026-11-27T05:00Z", "2026-11-27T07:15Z", "0.4"),
+        ])
+        _, out = self.run_capture(nf.feed())
+        self.assertIn("dropped 2 later-captured row(s)", out)
+        rows = summary_rows(self.root)[1:]
+        self.assertEqual([(r[0], r[1]) for r in rows[:4]], [
+            ("2026-11-27T02:00Z", "2026-11-27T04:10Z"), ("2026-11-27T03:00Z", "2026-11-27T04:57Z"),
+            ("2026-11-27T04:00Z", "2026-11-27T06:15Z"), ("2026-11-27T05:00Z", "2026-11-27T06:58Z")])
+        self.assertEqual([r[0] for r in rows[4:]], ["2026-11-29T10:00Z"])
+        with open(spath, newline="") as f:
+            text = f.read()
+        self.assertNotIn("\r", text)
+        self.assertTrue(text.endswith("\n") and not text.endswith("\n\n"))
+        self.assertFalse(os.path.exists(spath + ".tmp"))
+
+    def test_summary_without_repeats_is_only_appended_to(self):
+        spath, before = self.write_summary([
+            ("2026-11-27T02:00Z", "2026-11-27T04:10Z", "0.1"), ("2026-11-27T03:00Z", "2026-11-27T04:57Z", "0.2")])
+        _, out = self.run_capture(nf.feed())
+        self.assertNotIn("dropped", out)
+        with open(spath, newline="") as f:
+            self.assertTrue(f.read().startswith(before))
+
+    def test_a_run_that_captures_nothing_leaves_repeats_alone(self):
+        # An hour already stored ends the run before anything is written, the summary included.
+        self.run_capture(nf.feed())
+        spath = os.path.join(self.root, "ism", "summary.csv")
+        with open(spath, newline="") as f:
+            row = f.read().split("\n")[1]
+        with open(spath, "a", newline="\n") as f:
+            f.write(row + "\n")
+        with open(spath, newline="") as f:
+            before = f.read()
+        self.run_capture(nf.feed())
+        with open(spath, newline="") as f:
+            self.assertEqual(f.read(), before)
+
     def test_two_hours_give_two_rows_and_two_files(self):
         self.run_capture(nf.feed(valid="2026-11-29T10:00:00.000Z"))
         self.run_capture(nf.feed(valid="2026-11-29T11:00:00.000Z"))

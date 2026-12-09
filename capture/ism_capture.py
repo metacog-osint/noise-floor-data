@@ -7,7 +7,9 @@ Output (one file per valid hour, skipped if already captured):
   Integers: S4 and sigma-phi (rad) x 1000, their errors x 100; TEC and its error in whole TECU. Rows follow ism/grid.csv
   (lon, lat; 2.5 deg; 145 x 71 = 10,295 cells).
   ism/summary.csv  one row per valid hour: per-region max S4 and sigma-phi, global max, ICAO GNSS
-  exceedance counts (S4 >= 0.5 / 0.8, sigma-phi >= 0.4 / 0.7 rad).
+  exceedance counts (S4 >= 0.5 / 0.8, sigma-phi >= 0.4 / 0.7 rad). Two machines run this capture and the file
+  merges by union, so an hour both recorded can arrive with two rows; each capture of a new hour first drops the
+  later-captured row of any hour listed twice.
 Exit status: 0 when an hour was captured or the hour on offer is already in the archive; 1 on any error, and when
 the hour on offer is already in the archive and is more than STALE_HOURS old (the source has stopped updating).
 Stdlib only. Usage: python capture/ism_capture.py [REPO_ROOT]
@@ -41,6 +43,26 @@ def fetch(name):
         except Exception as e:
             err = e
     raise SystemExit(f"fetch {name} failed: {err}")
+
+
+def dedupe_summary(spath):
+    """Keep one row per valid hour in summary.csv: the one captured first. Rows of other hours keep their order and
+    bytes. Returns how many rows were dropped; the file is rewritten, through a temporary file, only when some were."""
+    with open(spath, newline="") as f:
+        lines = f.read().split("\n")
+    head, rows = lines[0], [l for l in lines[1:] if l]
+    keep = {}
+    for row in rows:  # captured_utc is the second field; ISO times sort as text
+        valid, captured = row.split(",", 2)[:2]
+        if valid not in keep or captured < keep[valid].split(",", 2)[1]:
+            keep[valid] = row
+    if len(keep) == len(rows):
+        return 0
+    tmp = spath + ".tmp"
+    with open(tmp, "w", newline="\n") as f:
+        f.write("\n".join([head] + list(keep.values())) + "\n")
+    os.replace(tmp, spath)
+    return len(rows) - len(keep)
 
 
 def utcnow():
@@ -112,6 +134,7 @@ def main():
         raise SystemExit("a summary max value is out of range")
     spath = os.path.join(ROOT, "ism", "summary.csv")
     new = not os.path.exists(spath)
+    dropped = 0 if new else dedupe_summary(spath)  # before the hour is written, so an error here leaves nothing behind
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "wb") as f: f.write(data)
     try:  # a later run skips an hour whose file exists, so the file must not outlive a failed summary append
@@ -120,6 +143,8 @@ def main():
     except BaseException:
         os.remove(out); raise
     print("captured", vt, os.path.getsize(out), "bytes; global max S4", vals[2], "sigma-phi", vals[3])
+    if dropped:
+        print("summary: dropped", dropped, "later-captured row(s) of hours listed twice")
 
 
 if __name__ == "__main__":
