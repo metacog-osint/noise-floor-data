@@ -27,6 +27,7 @@ REGIONS = ("centcom", "eucom", "africom", "indopacom", "northcom", "southcom")
 SUMMARY_HEADER = (["valid_utc", "captured_utc", "global_max_s4", "global_max_sigma_phi",
                    "n_s4_mod", "n_s4_sev", "n_sp_mod", "n_sp_sev"]
                   + [f"{r}_max_{p}" for r in REGIONS for p in ("s4", "sigma_phi")])
+REPEATS_ALLOWED_IN_NEWEST = 3  # hours at the end of summary.csv that may still show a double capture
 HOUR_NAME = re.compile(r"^ism/(\d{4})/(\d{2})/ism_(\d{4})(\d{2})(\d{2})T(\d{2})Z\.csv\.gz$")
 # Sanity bounds on stored integers and summary maxima, shared with the capture so it refuses what these tests reject.
 _CAPTURE = nf.load_capture(nf.REPO, {})
@@ -152,6 +153,16 @@ class SummaryTests(unittest.TestCase):
             if not all(0 <= c <= N_CELLS for c in counts) or counts[1] > counts[0] or counts[3] > counts[2]:
                 problems.append(f"line {n}: exceedance counts {counts}")
         self.assertEqual(problems, [])
+
+    def test_only_the_newest_hours_are_listed_twice(self):
+        # Two capture machines can both record an hour, and the union merge then keeps both rows until the next
+        # capture of a new hour drops the later one. So a repeat may sit among the newest hours and nowhere else.
+        _, rows = summary()
+        counts = collections.Counter(row[0] for row in rows)
+        newest = set(sorted(counts)[-REPEATS_ALLOWED_IN_NEWEST:])
+        old = sorted(h for h, n in counts.items() if n > 1 and h not in newest)
+        self.assertEqual(old, [], "hours listed more than once that the capture should have reduced to one row")
+        self.assertLessEqual(max(counts.values()), 2, "an hour is listed more than twice")
 
     def test_repeated_hours_carry_identical_values(self):
         # Two capture machines can both record an hour; their rows must agree on everything but captured_utc.
